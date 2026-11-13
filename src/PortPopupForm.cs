@@ -16,7 +16,7 @@ namespace SerialInfo
         private readonly UiFonts _fonts;
         private readonly float _scale;
         private readonly SearchBoxPanel _searchBox;
-        private readonly IconButton _refreshButton;
+        private readonly RefreshButton _refreshButton;
         private readonly IconButton _closeButton;
         private readonly DoubleBufferedFlowPanel _list;
         private readonly Timer _toastTimer;
@@ -62,7 +62,7 @@ namespace SerialInfo
             };
             _searchBox.Input.KeyDown += OnSearchKeyDown;
 
-            _refreshButton = new IconButton(IconGlyph.Refresh);
+            _refreshButton = new RefreshButton(_fonts);
             _refreshButton.Click += delegate { RefreshPortsAsync(true); };
 
             _closeButton = new IconButton(IconGlyph.Close);
@@ -89,6 +89,8 @@ namespace SerialInfo
             _toolTip.InitialDelay = 450;
             _toolTip.ReshowDelay = 100;
             _toolTip.AutoPopDelay = 12000;
+            _toolTip.SetToolTip(_refreshButton, "刷新设备列表 (F5)");
+            _toolTip.SetToolTip(_closeButton, "关闭 (Esc)");
 
             Controls.Add(_searchBox);
             Controls.Add(_refreshButton);
@@ -294,7 +296,7 @@ namespace SerialInfo
             int footerHeight = Sc(48);
             int listHeight = Math.Max(Sc(120), Height - footerHeight - Sc(8) - listTop);
 
-            _refreshButton.SetBounds(Width - Sc(82), Sc(21), Sc(30), Sc(30));
+            _refreshButton.SetBounds(Width - Sc(116), Sc(21), Sc(58), Sc(30));
             _closeButton.SetBounds(Width - Sc(46), Sc(21), Sc(30), Sc(30));
             _searchBox.SetBounds(margin, searchTop, Width - margin * 2, searchHeight);
             _list.SetBounds(margin, listTop, Width - margin * 2, listHeight);
@@ -323,7 +325,7 @@ namespace SerialInfo
             Rectangle titleBounds = new Rectangle(
                 Sc(20),
                 Sc(10),
-                Width - Sc(104),
+                Width - Sc(160),
                 Sc(28));
             TextRenderer.DrawText(
                 e.Graphics,
@@ -351,7 +353,7 @@ namespace SerialInfo
             Rectangle subtitleBounds = new Rectangle(
                 Sc(33),
                 Sc(38),
-                Width - Sc(120),
+                Width - Sc(160),
                 Sc(22));
             TextRenderer.DrawText(
                 e.Graphics,
