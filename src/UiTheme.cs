@@ -21,6 +21,8 @@ namespace SerialInfo
         public static readonly Color SuccessSoft = Color.FromArgb(232, 248, 240);
         public static readonly Color Danger = Color.FromArgb(190, 55, 55);
         public static readonly Color DangerSoft = Color.FromArgb(255, 239, 239);
+        public static readonly Color InsertionAccent = Color.FromArgb(240, 142, 32);
+        public static readonly Color InsertionAccentHover = Color.FromArgb(216, 113, 12);
 
         public static GraphicsPath RoundedRectangle(RectangleF bounds, float radius)
         {

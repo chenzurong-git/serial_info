@@ -14,6 +14,46 @@ namespace SerialInfo
         public string DeviceId { get; set; }
         public string VidPid { get; set; }
         public string Location { get; set; }
+        public string TopologyDisplay { get; set; }
+        public string TopologyRaw { get; set; }
+        public DateTime? InsertedAt { get; set; }
+        public long InsertionOrder { get; set; }
+        public bool IsLatestInsertion { get; set; }
+
+        public bool HasInsertionTime
+        {
+            get { return InsertedAt.HasValue; }
+        }
+
+        public string InsertionText
+        {
+            get
+            {
+                if (!InsertedAt.HasValue)
+                {
+                    return "启动时已连接";
+                }
+
+                DateTime insertedAt = InsertedAt.Value;
+                string format = insertedAt.Date == DateTime.Today
+                    ? "HH:mm:ss"
+                    : "MM-dd HH:mm";
+                return "插入 " + insertedAt.ToString(format);
+            }
+        }
+
+        public string IdentityKey
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(DeviceId))
+                {
+                    return "device:" + DeviceId;
+                }
+
+                return "port:" + PortName;
+            }
+        }
 
         public string DisplayName
         {
@@ -68,7 +108,10 @@ namespace SerialInfo
                         Manufacturer,
                         VidPid,
                         Location,
-                        DeviceId
+                        TopologyDisplay,
+                        TopologyRaw,
+                        DeviceId,
+                        InsertionText
                     });
             }
         }
@@ -82,8 +125,13 @@ namespace SerialInfo
                 AppendLine(builder, "设备", DisplayName);
                 AppendLine(builder, "制造商", Manufacturer);
                 AppendLine(builder, "状态", Status);
+                AppendLine(builder, "插入时间", InsertedAt.HasValue
+                    ? InsertedAt.Value.ToString("yyyy-MM-dd HH:mm:ss")
+                    : "启动时已连接");
                 AppendLine(builder, "VID/PID", VidPid);
+                AppendLine(builder, "USB 路径", TopologyDisplay);
                 AppendLine(builder, "位置", Location);
+                AppendLine(builder, "拓扑", TopologyRaw);
                 AppendLine(builder, "设备实例", DeviceId);
                 return builder.ToString().TrimEnd();
             }

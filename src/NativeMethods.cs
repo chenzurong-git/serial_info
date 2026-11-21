@@ -93,6 +93,19 @@ namespace SerialInfo
         public static extern int RegCloseKey(IntPtr hKey);
 
         [DllImport("cfgmgr32.dll")]
+        public static extern int CM_Get_Parent(
+            out uint parentDevInst,
+            uint devInst,
+            uint flags);
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        public static extern int CM_Get_Device_ID(
+            uint devInst,
+            StringBuilder buffer,
+            int bufferLen,
+            int flags);
+
+        [DllImport("cfgmgr32.dll")]
         public static extern int CM_Get_DevNode_Status(
             out uint status,
             out uint problemNumber,
@@ -111,6 +124,12 @@ namespace SerialInfo
 
         [DllImport("user32.dll")]
         public static extern bool DestroyIcon(IntPtr hIcon);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(

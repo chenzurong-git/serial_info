@@ -8,6 +8,7 @@ namespace SerialInfo
     internal sealed class PortCard : Control
     {
         private readonly SerialPortInfo _info;
+        private readonly string _alias;
         private readonly UiFonts _fonts;
         private readonly float _scale;
         private bool _hover;
@@ -17,11 +18,18 @@ namespace SerialInfo
             get { return _info; }
         }
 
-        public event EventHandler CardActivated;
+        public string Alias
+        {
+            get { return _alias; }
+        }
 
-        public PortCard(SerialPortInfo info, UiFonts fonts, float scale)
+        public event EventHandler CardActivated;
+        public event EventHandler CardContextRequested;
+
+        public PortCard(SerialPortInfo info, string alias, UiFonts fonts, float scale)
         {
             _info = info;
+            _alias = alias;
             _fonts = fonts;
             _scale = scale;
 
@@ -36,11 +44,13 @@ namespace SerialInfo
             BackColor = Color.Transparent;
             Cursor = Cursors.Hand;
             TabStop = true;
-            Height = Sc(84);
+            Height = Sc(98);
             AccessibleRole = AccessibleRole.PushButton;
-            AccessibleName = info.PortName + " " + info.DisplayName;
+            AccessibleName = info.PortName + " " +
+                (string.IsNullOrEmpty(alias) ? info.DisplayName : alias);
             Text = info.CopyText;
         }
+
 
         protected override void OnMouseEnter(EventArgs e)
         {
@@ -63,6 +73,15 @@ namespace SerialInfo
                 Focus();
                 ActivateCard();
             }
+            else if (e.Button == MouseButtons.Right)
+            {
+                Focus();
+                EventHandler handler = CardContextRequested;
+                if (handler != null)
+                {
+                    handler(this, EventArgs.Empty);
+                }
+            }
             base.OnMouseClick(e);
         }
 
@@ -71,6 +90,16 @@ namespace SerialInfo
             if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space)
             {
                 ActivateCard();
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            else if ((e.Shift && e.KeyCode == Keys.F10) || e.KeyCode == Keys.Apps)
+            {
+                EventHandler handler = CardContextRequested;
+                if (handler != null)
+                {
+                    handler(this, EventArgs.Empty);
+                }
                 e.Handled = true;
                 e.SuppressKeyPress = true;
             }
@@ -91,6 +120,7 @@ namespace SerialInfo
             base.OnPaint(e);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
+            bool emphasized = _hover;
             RectangleF bounds = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             using (GraphicsPath path = UiTheme.RoundedRectangle(bounds, Sc(10)))
             using (SolidBrush background = new SolidBrush(
@@ -103,11 +133,13 @@ namespace SerialInfo
                 e.Graphics.DrawPath(border, path);
             }
 
+            Color accentColor = _info.IsLatestInsertion
+                ? (emphasized ? UiTheme.InsertionAccentHover : UiTheme.InsertionAccent)
+                : (emphasized ? UiTheme.Accent : Color.FromArgb(112, 170, 240));
             using (GraphicsPath accentPath = UiTheme.RoundedRectangle(
                 new RectangleF(Sc(1), Sc(17), Sc(3), Height - Sc(34)),
                 1.5f))
-            using (SolidBrush accentBrush = new SolidBrush(
-                _hover ? UiTheme.Accent : Color.FromArgb(112, 170, 240)))
+            using (SolidBrush accentBrush = new SolidBrush(accentColor))
             {
                 e.Graphics.FillPath(accentBrush, accentPath);
             }
@@ -161,37 +193,89 @@ namespace SerialInfo
                 TextFormatFlags.SingleLine |
                 TextFormatFlags.EndEllipsis);
 
+            Size portSize = TextRenderer.MeasureText(_info.PortName, _fonts.CardPort);
+            int insertionLeft = Sc(16) + portSize.Width + Sc(12);
+            int insertionRight = badgeBounds.Left - Sc(10);
+            if (insertionRight > insertionLeft)
+            {
+                Rectangle insertionBounds = new Rectangle(
+                    insertionLeft,
+                    Sc(11),
+                    insertionRight - insertionLeft,
+                    Sc(22));
+                TextRenderer.DrawText(
+                    e.Graphics,
+                    _info.InsertionText,
+                    _fonts.CardMeta,
+                    insertionBounds,
+                    _info.HasInsertionTime ? UiTheme.TextSecondary : UiTheme.TextMuted,
+                    TextFormatFlags.Left |
+                    TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.NoPadding |
+                    TextFormatFlags.SingleLine |
+                    TextFormatFlags.EndEllipsis);
+            }
+
+            string nameText = string.IsNullOrEmpty(_alias)
+                ? _info.DisplayName
+                : _alias + "  ·  " + _info.DisplayName;
             Rectangle nameBounds = new Rectangle(
                 Sc(16),
-                Sc(38),
+                Sc(37),
                 Width - Sc(32),
                 Sc(19));
             TextRenderer.DrawText(
                 e.Graphics,
-                _info.DisplayName,
+                nameText,
                 _fonts.CardName,
                 nameBounds,
-                UiTheme.TextSecondary,
+                string.IsNullOrEmpty(_alias) ? UiTheme.TextSecondary : UiTheme.TextPrimary,
                 TextFormatFlags.Left |
                 TextFormatFlags.VerticalCenter |
                 TextFormatFlags.NoPadding |
                 TextFormatFlags.SingleLine |
                 TextFormatFlags.EndEllipsis);
 
+
             string meta = _info.ShortMeta;
             if (!string.IsNullOrEmpty(meta))
             {
                 Rectangle metaBounds = new Rectangle(
                     Sc(16),
-                    Sc(60),
+                    Sc(58),
                     Width - Sc(32),
-                    Sc(17));
+                    Sc(16));
                 TextRenderer.DrawText(
                     e.Graphics,
                     meta,
                     _fonts.CardMeta,
                     metaBounds,
                     UiTheme.TextMuted,
+                    TextFormatFlags.Left |
+                    TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.NoPadding |
+                    TextFormatFlags.SingleLine |
+                    TextFormatFlags.EndEllipsis);
+            }
+
+            string topology = _info.TopologyDisplay;
+            if (string.IsNullOrEmpty(topology))
+            {
+                topology = _info.Location;
+            }
+            if (!string.IsNullOrEmpty(topology))
+            {
+                Rectangle topologyBounds = new Rectangle(
+                    Sc(16),
+                    Sc(77),
+                    Width - Sc(32),
+                    Sc(16));
+                TextRenderer.DrawText(
+                    e.Graphics,
+                    topology,
+                    _fonts.CardMeta,
+                    topologyBounds,
+                    _hover ? UiTheme.TextSecondary : UiTheme.TextMuted,
                     TextFormatFlags.Left |
                     TextFormatFlags.VerticalCenter |
                     TextFormatFlags.NoPadding |

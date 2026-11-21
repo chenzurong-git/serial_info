@@ -59,8 +59,9 @@ namespace SerialInfo
                     showEvent.Set();
                 }
             }
-            catch
+            catch (Exception exception)
             {
+                ErrorReporter.Write("Signal existing instance", exception);
             }
         }
 

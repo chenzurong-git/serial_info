@@ -56,4 +56,12 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $file = Get-Item $output
+$productVersion = $file.VersionInfo.ProductVersion
+if ([string]::IsNullOrWhiteSpace($productVersion)) {
+    throw "The generated executable does not contain product version information."
+}
+
+$versionedOutput = Join-Path $dist ("SerialInfo-v{0}.exe" -f $productVersion)
+Copy-Item -LiteralPath $output -Destination $versionedOutput -Force
 Write-Host ("Built {0} ({1:N0} bytes)" -f $file.FullName, $file.Length)
+Write-Host ("Versioned copy {0} ({1:N0} bytes)" -f $versionedOutput, (Get-Item $versionedOutput).Length)

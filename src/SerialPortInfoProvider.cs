@@ -12,8 +12,27 @@ namespace SerialInfo
     {
         private static Guid PortsClassGuid =
             new Guid("4d36e978-e325-11ce-bfc1-08002be10318");
+        private static readonly object QueryLock = new object();
 
         public static List<SerialPortInfo> Query()
+        {
+            lock (QueryLock)
+            {
+                return QueryCore();
+            }
+        }
+
+        public static string[] ObservePortNames()
+        {
+            lock (QueryLock)
+            {
+                string[] names = GetPortNames();
+                PortInsertionTracker.Observe(names, null);
+                return names;
+            }
+        }
+
+        private static List<SerialPortInfo> QueryCore()
         {
             Dictionary<string, SerialPortInfo> discovered =
                 new Dictionary<string, SerialPortInfo>(StringComparer.OrdinalIgnoreCase);
@@ -38,11 +57,13 @@ namespace SerialInfo
                     fallback.FriendlyName = "串口设备";
                     fallback.Status = "可用";
                     fallback.Location = "当前系统已注册";
+                    fallback.TopologyDisplay = "内置或虚拟串口";
                     discovered[portName] = fallback;
                 }
             }
 
             List<SerialPortInfo> result = new List<SerialPortInfo>(discovered.Values);
+            PortInsertionTracker.Observe(currentPorts, result);
             result.Sort(ComparePorts);
             return result;
         }
@@ -50,46 +71,60 @@ namespace SerialInfo
         public static string[] GetPortNames()
         {
             HashSet<string> ports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool setupApiAvailable = false;
 
             try
             {
-                string[] names = SerialPort.GetPortNames();
-                for (int i = 0; i < names.Length; i++)
-                {
-                    string name = (names[i] ?? string.Empty).Trim();
-                    if (name.Length > 0)
-                    {
-                        ports.Add(name.ToUpperInvariant());
-                    }
-                }
+                setupApiAvailable = TryReadPresentPortNames(ports);
             }
             catch
             {
+                ports.Clear();
             }
 
-            if (ports.Count == 0)
+            if (!setupApiAvailable)
             {
+                ports.Clear();
                 try
                 {
-                    using (RegistryKey key = Registry.LocalMachine.OpenSubKey(
-                        @"HARDWARE\DEVICEMAP\SERIALCOMM"))
+                    string[] names = SerialPort.GetPortNames();
+                    for (int i = 0; i < names.Length; i++)
                     {
-                        if (key != null)
+                        string name = (names[i] ?? string.Empty).Trim();
+                        if (name.Length > 0)
                         {
-                            string[] valueNames = key.GetValueNames();
-                            for (int i = 0; i < valueNames.Length; i++)
-                            {
-                                string name = Convert.ToString(key.GetValue(valueNames[i]));
-                                if (!string.IsNullOrEmpty(name))
-                                {
-                                    ports.Add(name.Trim().ToUpperInvariant());
-                                }
-                            }
+                            ports.Add(name.ToUpperInvariant());
                         }
                     }
                 }
                 catch
                 {
+                }
+
+                if (ports.Count == 0)
+                {
+                    try
+                    {
+                        using (RegistryKey key = Registry.LocalMachine.OpenSubKey(
+                            @"HARDWARE\DEVICEMAP\SERIALCOMM"))
+                        {
+                            if (key != null)
+                            {
+                                string[] valueNames = key.GetValueNames();
+                                for (int i = 0; i < valueNames.Length; i++)
+                                {
+                                    string name = Convert.ToString(key.GetValue(valueNames[i]));
+                                    if (!string.IsNullOrEmpty(name))
+                                    {
+                                        ports.Add(name.Trim().ToUpperInvariant());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
                 }
             }
 
@@ -97,6 +132,60 @@ namespace SerialInfo
             ports.CopyTo(result);
             Array.Sort(result, ComparePortNames);
             return result;
+        }
+
+        private static bool TryReadPresentPortNames(HashSet<string> ports)
+        {
+            IntPtr deviceInfoSet = NativeMethods.SetupDiGetClassDevs(
+                ref PortsClassGuid,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                NativeMethods.DIGCF_PRESENT);
+
+            if (deviceInfoSet == IntPtr.Zero || deviceInfoSet == new IntPtr(-1))
+            {
+                return false;
+            }
+
+            try
+            {
+                uint index = 0;
+                while (true)
+                {
+                    NativeMethods.SP_DEVINFO_DATA deviceInfoData =
+                        new NativeMethods.SP_DEVINFO_DATA();
+                    deviceInfoData.cbSize =
+                        (uint)Marshal.SizeOf(typeof(NativeMethods.SP_DEVINFO_DATA));
+
+                    if (!NativeMethods.SetupDiEnumDeviceInfo(
+                        deviceInfoSet,
+                        index,
+                        ref deviceInfoData))
+                    {
+                        break;
+                    }
+
+                    index++;
+
+                    string portName = ReadPortName(deviceInfoSet, ref deviceInfoData);
+                    if (string.IsNullOrEmpty(portName))
+                    {
+                        continue;
+                    }
+
+                    string normalizedPort = portName.Trim().ToUpperInvariant();
+                    if (Regex.IsMatch(normalizedPort, @"^COM\d+$", RegexOptions.IgnoreCase))
+                    {
+                        ports.Add(normalizedPort);
+                    }
+                }
+
+                return true;
+            }
+            finally
+            {
+                NativeMethods.SetupDiDestroyDeviceInfoList(deviceInfoSet);
+            }
         }
 
         private static void QuerySetupApi(Dictionary<string, SerialPortInfo> discovered)
@@ -162,6 +251,17 @@ namespace SerialInfo
                     info.VidPid = ExtractVidPid(FirstNonEmpty(deviceId, hardwareId, string.Empty));
                     info.Location = location;
 
+                    string topologyDisplay;
+                    string topologyRaw;
+                    ReadTopology(
+                        deviceInfoData.DevInst,
+                        location,
+                        deviceId,
+                        out topologyDisplay,
+                        out topologyRaw);
+                    info.TopologyDisplay = topologyDisplay;
+                    info.TopologyRaw = topologyRaw;
+
                     discovered[normalizedPort] = info;
                 }
             }
@@ -171,6 +271,204 @@ namespace SerialInfo
             }
         }
 
+        private static void ReadTopology(
+            uint devInst,
+            string location,
+            string deviceId,
+            out string topologyDisplay,
+            out string topologyRaw)
+        {
+            List<string> labels = new List<string>();
+            List<string> rawNodes = new List<string>();
+            uint current = devInst;
+
+            for (int depth = 0; depth < 8; depth++)
+            {
+                uint parentDevInst;
+                if (NativeMethods.CM_Get_Parent(out parentDevInst, current, 0) != 0)
+                {
+                    break;
+                }
+
+                string parentId = ReadDeviceId(parentDevInst);
+                if (string.IsNullOrEmpty(parentId))
+                {
+                    break;
+                }
+
+                labels.Add(ReadParentLabel(parentId));
+                rawNodes.Add(parentId);
+                current = parentDevInst;
+
+                if (parentId.StartsWith(@"USB\ROOT_HUB", StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+            }
+
+            labels.Reverse();
+            rawNodes.Reverse();
+
+            string portLabel = FormatLocation(location);
+            if (!string.IsNullOrEmpty(portLabel))
+            {
+                labels.Add(portLabel);
+            }
+
+            if (labels.Count == 0)
+            {
+                labels.Add("内置或虚拟串口");
+            }
+
+            if (!string.IsNullOrEmpty(deviceId))
+            {
+                rawNodes.Add(deviceId);
+            }
+
+            List<string> displayLabels = new List<string>(labels);
+            displayLabels.Reverse();
+            topologyDisplay = string.Join("  \u2190  ", displayLabels.ToArray());
+            topologyRaw = string.Join(" > ", rawNodes.ToArray());
+        }
+
+        private static string ReadDeviceId(uint devInst)
+        {
+            StringBuilder builder = new StringBuilder(512);
+            return NativeMethods.CM_Get_Device_ID(
+                devInst,
+                builder,
+                builder.Capacity,
+                0) == 0
+                ? builder.ToString()
+                : null;
+        }
+
+        private static string ReadParentLabel(string deviceId)
+        {
+            string friendlyName = null;
+            string description = null;
+            string location = null;
+
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Enum\" + deviceId,
+                    false))
+                {
+                    if (key != null)
+                    {
+                        friendlyName = NormalizeDeviceText(
+                            Convert.ToString(key.GetValue("FriendlyName")));
+                        description = NormalizeDeviceText(
+                            Convert.ToString(key.GetValue("DeviceDesc")));
+                        location = NormalizeDeviceText(
+                            Convert.ToString(key.GetValue("LocationInformation")));
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            string label;
+            if (!string.IsNullOrEmpty(friendlyName))
+            {
+                label = friendlyName;
+            }
+            else if (!string.IsNullOrEmpty(description))
+            {
+                label = description;
+            }
+            else if (deviceId.StartsWith(@"USB\ROOT_HUB", StringComparison.OrdinalIgnoreCase))
+            {
+                label = "USB 根集线器";
+            }
+            else
+            {
+                string vidPid = ExtractVidPid(deviceId);
+                label = string.IsNullOrEmpty(vidPid) ? "USB 设备" : "USB Hub " + vidPid;
+            }
+
+            bool compactHub =
+                label.IndexOf("Generic USB Hub", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (compactHub)
+            {
+                label = "Hub";
+            }
+
+            if (deviceId.StartsWith(@"USB\ROOT_HUB", StringComparison.OrdinalIgnoreCase))
+            {
+                label = deviceId.IndexOf(
+                    "ROOT_HUB30",
+                    StringComparison.OrdinalIgnoreCase) >= 0
+                    ? "本机 USB 3.0"
+                    : "本机 USB";
+            }
+
+            if (!deviceId.StartsWith(@"USB\ROOT_HUB", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrEmpty(location))
+            {
+                Match match = Regex.Match(
+                    location,
+                    @"Port_#(\d+)\.Hub_#(\d+)",
+                    RegexOptions.IgnoreCase);
+                if (match.Success)
+                {
+                    int portNumber;
+                    if (int.TryParse(match.Groups[1].Value, out portNumber))
+                    {
+                        label += compactHub
+                            ? " " + portNumber
+                            : "（端口 " + portNumber + "）";
+                    }
+                }
+            }
+
+            return label;
+        }
+
+        private static string NormalizeDeviceText(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return null;
+            }
+
+            string text = value.Trim();
+            if (text.StartsWith("@", StringComparison.Ordinal))
+            {
+                int separator = text.IndexOf(';');
+                if (separator >= 0 && separator + 1 < text.Length)
+                {
+                    text = text.Substring(separator + 1).Trim();
+                }
+            }
+
+            return text;
+        }
+
+        private static string FormatLocation(string location)
+        {
+            if (string.IsNullOrEmpty(location))
+            {
+                return null;
+            }
+
+            Match match = Regex.Match(
+                location,
+                @"Port_#(\d+)\.Hub_#(\d+)",
+                RegexOptions.IgnoreCase);
+            if (match.Success)
+            {
+                int portNumber;
+                if (int.TryParse(match.Groups[1].Value, out portNumber))
+                {
+                    return "端口 " + portNumber;
+                }
+            }
+
+            return location.Trim();
+        }
         private static string ReadPortName(
             IntPtr deviceInfoSet,
             ref NativeMethods.SP_DEVINFO_DATA deviceInfoData)
@@ -376,6 +674,11 @@ namespace SerialInfo
 
         private static int ComparePorts(SerialPortInfo left, SerialPortInfo right)
         {
+            if (left.InsertionOrder != right.InsertionOrder)
+            {
+                return right.InsertionOrder.CompareTo(left.InsertionOrder);
+            }
+
             return ComparePortNames(left.PortName, right.PortName);
         }
 

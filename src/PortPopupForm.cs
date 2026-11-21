@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -28,14 +29,24 @@ namespace SerialInfo
         private bool _refreshing;
         private bool _refreshQueued;
         private bool _allowClose;
+        private bool _suppressDeactivate;
+        private DateTime _ignoreDeactivateUntilUtc;
+        private bool _hasActivatedSinceShow;
+        private bool _suppressAutoHideUntilForeground;
         private string _errorMessage;
         private string _toastMessage;
         private DateTime _updatedAt;
+
+        private ContextMenuStrip _activeCardMenu;
+        private PortCard _pendingMenuCard;
+        private string _pendingMenuAction;
+
 
         public PortPopupForm()
         {
             _scale = UiTheme.GetSystemScale();
             _fonts = new UiFonts();
+            Text = AppInfo.WindowTitle;
 
             SetStyle(
                 ControlStyles.AllPaintingInWmPaint |
@@ -44,7 +55,7 @@ namespace SerialInfo
                 true);
             AutoScaleMode = AutoScaleMode.None;
             BackColor = UiTheme.Surface;
-            ClientSize = new Size(Sc(420), Sc(580));
+            ClientSize = new Size(Sc(420), Sc(620));
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
@@ -66,7 +77,10 @@ namespace SerialInfo
             _refreshButton.Click += delegate { RefreshPortsAsync(true); };
 
             _closeButton = new IconButton(IconGlyph.Close);
-            _closeButton.Click += delegate { Hide(); };
+            _closeButton.Click += delegate
+            {
+                Hide();
+            };
 
             _list = new DoubleBufferedFlowPanel();
             _list.AutoScroll = true;
@@ -85,10 +99,11 @@ namespace SerialInfo
                 Invalidate();
             };
 
+
             _toolTip = new ToolTip();
             _toolTip.InitialDelay = 450;
             _toolTip.ReshowDelay = 100;
-            _toolTip.AutoPopDelay = 12000;
+            _toolTip.AutoPopDelay = 15000;
             _toolTip.SetToolTip(_refreshButton, "刷新设备列表 (F5)");
             _toolTip.SetToolTip(_closeButton, "关闭 (Esc)");
 
@@ -110,13 +125,18 @@ namespace SerialInfo
             }
         }
 
+        public DateTime LastDeactivatedUtc { get; private set; }
+
         public void ShowNearTray()
         {
+            _hasActivatedSinceShow = false;
+            _ignoreDeactivateUntilUtc = DateTime.UtcNow.AddMilliseconds(350);
+
             int margin = Sc(12);
             Screen screen = Screen.FromPoint(Cursor.Position);
             Rectangle area = screen.WorkingArea;
             int maximumHeight = Math.Max(Sc(360), area.Height - margin * 2);
-            Height = Math.Min(Sc(580), maximumHeight);
+            Height = Math.Min(Sc(620), maximumHeight);
             Width = Math.Min(Sc(420), area.Width - margin * 2);
 
             int x = area.Right - Width - margin;
@@ -126,14 +146,23 @@ namespace SerialInfo
             Location = new Point(x, y);
 
             _toastMessage = null;
-            if (!Visible)
+            if (!Visible || !IsHandleCreated)
             {
+                if (!IsHandleCreated)
+                {
+                    Hide();
+                }
                 Show();
             }
             BringToFront();
             Activate();
+            NativeMethods.SetForegroundWindow(Handle);
+            _suppressAutoHideUntilForeground =
+                NativeMethods.GetForegroundWindow() != Handle;
             RefreshPortsAsync(_allPorts.Count == 0);
-        }        public void RefreshPortsAsync(bool showLoading)
+        }
+
+        public void RefreshPortsAsync(bool showLoading)
         {
             if (_refreshing)
             {
@@ -203,8 +232,6 @@ namespace SerialInfo
                 }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
-        public DateTime LastDeactivatedUtc { get; private set; }
-
         public void CloseForExit()
         {
             _allowClose = true;
@@ -218,7 +245,7 @@ namespace SerialInfo
                 _searchBox.Input.Handle,
                 EmSetCueBanner,
                 new IntPtr(1),
-                "搜索 COM 号或设备名称");
+                "搜索 COM 号、设备名称或别名");
 
             int cornerPreference = DwmWindowCornerRound;
             NativeMethods.DwmSetWindowAttribute(
@@ -228,22 +255,48 @@ namespace SerialInfo
                 sizeof(int));
         }
 
+
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+            _hasActivatedSinceShow = true;
+            if (NativeMethods.GetForegroundWindow() == Handle)
+            {
+                _suppressAutoHideUntilForeground = false;
+            }
+        }
+
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (!_allowClose && Visible)
+            if (!_allowClose &&
+                !_suppressDeactivate &&
+                !_suppressAutoHideUntilForeground &&
+                _hasActivatedSinceShow &&
+                DateTime.UtcNow >= _ignoreDeactivateUntilUtc &&
+                Visible)
             {
                 LastDeactivatedUtc = DateTime.UtcNow;
                 Hide();
             }
         }
 
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (!_allowClose)
             {
                 e.Cancel = true;
-                Hide();
+                if (IsHandleCreated && !IsDisposed)
+                {
+                    BeginInvoke(new MethodInvoker(delegate
+                    {
+                        if (!_allowClose && !IsDisposed)
+                        {
+                            Hide();
+                        }
+                    }));
+                }
                 return;
             }
             base.OnFormClosing(e);
@@ -262,12 +315,14 @@ namespace SerialInfo
                     Hide();
                 }
                 e.Handled = true;
+                e.SuppressKeyPress = true;
             }
             else if (e.KeyCode == Keys.F5 ||
                 (e.Control && e.KeyCode == Keys.R))
             {
                 RefreshPortsAsync(true);
                 e.Handled = true;
+                e.SuppressKeyPress = true;
             }
 
             base.OnKeyDown(e);
@@ -300,7 +355,9 @@ namespace SerialInfo
             _closeButton.SetBounds(Width - Sc(46), Sc(21), Sc(30), Sc(30));
             _searchBox.SetBounds(margin, searchTop, Width - margin * 2, searchHeight);
             _list.SetBounds(margin, listTop, Width - margin * 2, listHeight);
-        }        protected override void OnPaint(PaintEventArgs e)
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -333,6 +390,24 @@ namespace SerialInfo
                 _fonts.HeaderTitle,
                 titleBounds,
                 UiTheme.TextPrimary,
+                TextFormatFlags.Left |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.NoPadding |
+                TextFormatFlags.SingleLine);
+
+            Size titleSize = TextRenderer.MeasureText("串口信息", _fonts.HeaderTitle);
+            int versionLeft = Sc(20) + titleSize.Width + Sc(7);
+            Rectangle versionBounds = new Rectangle(
+                versionLeft,
+                Sc(10),
+                Math.Max(Sc(40), Width - Sc(160) - versionLeft),
+                Sc(28));
+            TextRenderer.DrawText(
+                e.Graphics,
+                AppInfo.DisplayVersion,
+                _fonts.Footer,
+                versionBounds,
+                UiTheme.TextMuted,
                 TextFormatFlags.Left |
                 TextFormatFlags.VerticalCenter |
                 TextFormatFlags.NoPadding |
@@ -393,15 +468,20 @@ namespace SerialInfo
                 Height - Sc(34),
                 Width - Sc(40) - rightReserve,
                 Sc(20));
+
             string hint = string.IsNullOrEmpty(_toastMessage)
-                ? "单击设备卡片可复制完整信息"
+                ? "单击复制 · 右键设置别名"
                 : _toastMessage;
+            Color hintColor = string.IsNullOrEmpty(_toastMessage)
+                ? UiTheme.TextMuted
+                : UiTheme.Accent;
+
             TextRenderer.DrawText(
                 graphics,
                 hint,
                 _fonts.Footer,
                 hintBounds,
-                string.IsNullOrEmpty(_toastMessage) ? UiTheme.TextMuted : UiTheme.Accent,
+                hintColor,
                 TextFormatFlags.Left |
                 TextFormatFlags.VerticalCenter |
                 TextFormatFlags.NoPadding |
@@ -426,7 +506,9 @@ namespace SerialInfo
                     TextFormatFlags.NoPadding |
                     TextFormatFlags.SingleLine);
             }
-        }        private void ApplyFilter()
+        }
+
+        private void ApplyFilter()
         {
             string query = (_searchBox.Input.Text ?? string.Empty).Trim();
             List<SerialPortInfo> filtered = new List<SerialPortInfo>();
@@ -434,10 +516,10 @@ namespace SerialInfo
             for (int i = 0; i < _allPorts.Count; i++)
             {
                 SerialPortInfo info = _allPorts[i];
+                string alias = AliasStore.GetAlias(info);
+                string searchText = (info.SearchText ?? string.Empty) + " " + (alias ?? string.Empty);
                 if (query.Length == 0 ||
-                    (info.SearchText ?? string.Empty).IndexOf(
-                        query,
-                        StringComparison.OrdinalIgnoreCase) >= 0)
+                    searchText.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     filtered.Add(info);
                 }
@@ -485,17 +567,20 @@ namespace SerialInfo
 
                 if (filtered.Count == 0)
                 {
-                    AddEmptyState("没有匹配的串口", "换一个 COM 号或设备名称试试");
+                    AddEmptyState("没有匹配的串口", "换一个 COM 号、设备名称或别名试试");
                     return;
                 }
 
                 for (int i = 0; i < filtered.Count; i++)
                 {
-                    PortCard card = new PortCard(filtered[i], _fonts, _scale);
-                    card.Margin = new Padding(0, 0, 0, Sc(8));
+                    SerialPortInfo info = filtered[i];
+                    string alias = AliasStore.GetAlias(info);
+                    PortCard card = new PortCard(info, alias, _fonts, _scale);
+                    card.Margin = new Padding(0, 0, 0, Sc(6));
                     card.CardActivated += OnCardActivated;
+                    card.CardContextRequested += OnCardContextRequested;
                     _list.Controls.Add(card);
-                    _toolTip.SetToolTip(card, filtered[i].CopyText);
+                    _toolTip.SetToolTip(card, BuildCardToolTip(info, alias));
                 }
             }
             finally
@@ -503,6 +588,18 @@ namespace SerialInfo
                 _list.ResumeLayout(true);
                 ResizeItems();
             }
+        }
+
+
+        private string BuildCardToolTip(SerialPortInfo info, string alias)
+        {
+            StringBuilder builder = new StringBuilder();
+            if (!string.IsNullOrEmpty(alias))
+            {
+                builder.AppendLine("别名: " + alias);
+            }
+            builder.Append(info.CopyText);
+            return builder.ToString();
         }
 
         private void AddEmptyState(string title, string subtitle)
@@ -532,7 +629,7 @@ namespace SerialInfo
                 if (card != null)
                 {
                     card.Width = width;
-                    card.Height = Sc(84);
+                    card.Height = Sc(98);
                 }
                 else if (empty != null)
                 {
@@ -540,18 +637,29 @@ namespace SerialInfo
                     empty.Height = Math.Max(Sc(180), _list.ClientSize.Height - Sc(8));
                 }
             }
-        }        private void OnCardActivated(object sender, EventArgs e)
+        }
+
+        private void OnCardActivated(object sender, EventArgs e)
         {
             PortCard card = sender as PortCard;
-            if (card == null)
+            if (card != null)
             {
-                return;
+                CopyDeviceInfo(card.Info);
             }
+        }
 
+        private void CopyDeviceInfo(SerialPortInfo info)
+        {
             try
             {
-                Clipboard.SetDataObject(card.Info.CopyText, true);
-                ShowToast("已复制 " + card.Info.PortName + " 的设备信息");
+                string alias = AliasStore.GetAlias(info);
+                string text = info.CopyText;
+                if (!string.IsNullOrEmpty(alias))
+                {
+                    text = "别名: " + alias + Environment.NewLine + text;
+                }
+                Clipboard.SetDataObject(text, true);
+                ShowToast("已复制 " + info.PortName + " 的设备信息");
             }
             catch (Exception exception)
             {
@@ -566,6 +674,168 @@ namespace SerialInfo
             _toastTimer.Stop();
             _toastTimer.Start();
             Invalidate();
+        }
+
+        private void OnCardContextRequested(object sender, EventArgs e)
+        {
+            PortCard card = sender as PortCard;
+            if (card != null)
+            {
+                ShowCardMenu(card);
+            }
+        }
+
+        private void ShowCardMenu(PortCard card)
+        {
+            if (_activeCardMenu != null)
+            {
+                _activeCardMenu.Dispose();
+                _activeCardMenu = null;
+            }
+
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.Font = _fonts.Subtitle;
+            menu.ShowImageMargin = false;
+            menu.ShowCheckMargin = false;
+            _pendingMenuCard = card;
+            _pendingMenuAction = null;
+
+            AddCardMenuItem(menu, "设置别名…", "alias", true);
+            AddCardMenuItem(menu, "清除别名", "clearalias", AliasStore.HasAlias(card.Info));
+            menu.Items.Add(new ToolStripSeparator());
+            AddCardMenuItem(menu, "复制设备信息", "copy", true);
+
+            ContextMenuStrip capturedMenu = menu;
+            menu.Closed += delegate
+            {
+                if (Disposing || IsDisposed)
+                {
+                    return;
+                }
+
+                if (_activeCardMenu == capturedMenu)
+                {
+                    _activeCardMenu = null;
+                }
+
+                try
+                {
+                    BeginInvoke(new MethodInvoker(delegate
+                    {
+                        PortCard actionCard = _pendingMenuCard;
+                        string action = _pendingMenuAction;
+                        _pendingMenuCard = null;
+                        _pendingMenuAction = null;
+                        _suppressDeactivate = false;
+                        capturedMenu.Dispose();
+                        if (IsDisposed)
+                        {
+                            return;
+                        }
+
+                        if (!string.IsNullOrEmpty(action) && actionCard != null)
+                        {
+                            PerformCardAction(actionCard, action);
+                        }
+                        else if (Visible && Form.ActiveForm != this)
+                        {
+                            Hide();
+                        }
+                        else
+                        {
+                            Activate();
+                        }
+                    }));
+                }
+                catch (InvalidOperationException)
+                {
+                    try
+                    {
+                        capturedMenu.Dispose();
+                    }
+                    catch
+                    {
+                    }
+                }
+            };
+
+            _suppressDeactivate = true;
+            _activeCardMenu = menu;
+            menu.Show(Cursor.Position);
+        }
+
+        private void AddCardMenuItem(
+            ContextMenuStrip menu,
+            string text,
+            string action,
+            bool enabled)
+        {
+            ToolStripMenuItem item = new ToolStripMenuItem(text);
+            item.Enabled = enabled;
+            item.Click += delegate
+            {
+                _pendingMenuAction = action;
+                menu.Close();
+            };
+            menu.Items.Add(item);
+        }
+
+        private void PerformCardAction(PortCard card, string action)
+        {
+            if (card == null)
+            {
+                return;
+            }
+
+            if (string.Equals(action, "alias", StringComparison.Ordinal))
+            {
+                EditAlias(card.Info);
+            }
+            else if (string.Equals(action, "clearalias", StringComparison.Ordinal))
+            {
+                AliasStore.SetAlias(card.Info, null);
+                ApplyFilter();
+                ShowToast("已清除 " + card.Info.PortName + " 的别名");
+            }
+            else if (string.Equals(action, "copy", StringComparison.Ordinal))
+            {
+                CopyDeviceInfo(card.Info);
+            }
+        }
+
+        private void EditAlias(SerialPortInfo info)
+        {
+            string currentAlias = AliasStore.GetAlias(info);
+            _suppressDeactivate = true;
+            try
+            {
+                using (AliasDialog dialog = new AliasDialog(info, currentAlias))
+                {
+                    DialogResult result = dialog.ShowDialog(this);
+                    if (result == DialogResult.OK)
+                    {
+                        string alias = (dialog.Alias ?? string.Empty).Trim();
+                        AliasStore.SetAlias(info, alias);
+                        ApplyFilter();
+                        ShowToast(string.IsNullOrEmpty(alias)
+                            ? "已清除 " + info.PortName + " 的别名"
+                            : "已设置别名：" + alias);
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                ErrorReporter.Write("Edit serial alias", exception);
+                ShowToast("设置别名失败，请重试");
+            }
+            finally
+            {
+                _suppressDeactivate = false;
+                if (Visible)
+                {
+                    Activate();
+                }
+            }
         }
 
         private void OnSearchKeyDown(object sender, KeyEventArgs e)
@@ -653,6 +923,11 @@ namespace SerialInfo
             {
                 _toastTimer.Dispose();
                 _toolTip.Dispose();
+                if (_activeCardMenu != null)
+                {
+                    _activeCardMenu.Dispose();
+                    _activeCardMenu = null;
+                }
                 _fonts.Dispose();
             }
             base.Dispose(disposing);

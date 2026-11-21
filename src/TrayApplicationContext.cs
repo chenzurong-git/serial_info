@@ -33,13 +33,13 @@ namespace SerialInfo
 
             _notifyIcon = new NotifyIcon();
             _notifyIcon.Icon = _trayIcon;
-            _notifyIcon.Text = "串口信息";
+            _notifyIcon.Text = AppInfo.WindowTitle;
             _notifyIcon.ContextMenuStrip = _menu;
             _notifyIcon.Visible = true;
             _notifyIcon.MouseClick += OnTrayMouseClick;
 
             _refreshTimer = new System.Windows.Forms.Timer();
-            _refreshTimer.Interval = 2000;
+            _refreshTimer.Interval = 1000;
             _refreshTimer.Tick += delegate { RefreshTrayState(false); };
             _refreshTimer.Start();
 
@@ -81,6 +81,10 @@ namespace SerialInfo
             _startupItem = new ToolStripMenuItem("开机自动启动");
             _startupItem.Click += delegate { ToggleStartup(); };
 
+            ToolStripMenuItem versionItem = new ToolStripMenuItem(
+                "版本 " + AppInfo.DisplayVersion);
+            versionItem.Enabled = false;
+
             ToolStripMenuItem exitItem = new ToolStripMenuItem("退出");
             exitItem.Click += delegate { ExitApplication(); };
 
@@ -89,6 +93,7 @@ namespace SerialInfo
             menu.Items.Add(refreshItem);
             menu.Items.Add(_startupItem);
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(versionItem);
             menu.Items.Add(exitItem);
             menu.Opening += delegate
             {
@@ -121,7 +126,9 @@ namespace SerialInfo
             }
 
             ShowPopup();
-        }        private void ShowPopup()
+        }
+
+        private void ShowPopup()
         {
             if (_popup == null || _popup.IsDisposed)
             {
@@ -142,7 +149,7 @@ namespace SerialInfo
 
         private void RefreshTrayState(bool forcePopupRefresh)
         {
-            string[] ports = SerialPortInfoProvider.GetPortNames();
+            string[] ports = SerialPortInfoProvider.ObservePortNames();
             string signature = string.Join("|", ports);
             bool changed = !string.Equals(
                 signature,
@@ -167,8 +174,8 @@ namespace SerialInfo
         private void UpdateTrayToolTip(int count)
         {
             string text = count == 0
-                ? "串口信息 · 未检测到串口"
-                : "串口信息 · " + count + " 个串口";
+                ? AppInfo.WindowTitle + " · 未检测到串口"
+                : AppInfo.WindowTitle + " · " + count + " 个串口";
             if (text.Length > 63)
             {
                 text = text.Substring(0, 63);
@@ -200,6 +207,7 @@ namespace SerialInfo
             }
         }
 
+
         private void OnShowSignal(object state, bool timedOut)
         {
             if (timedOut || _disposed)
@@ -214,8 +222,9 @@ namespace SerialInfo
                     _dispatcher.BeginInvoke(new MethodInvoker(ShowPopup));
                 }
             }
-            catch
+            catch (Exception exception)
             {
+                ErrorReporter.Write("Show existing instance", exception);
             }
         }
 
