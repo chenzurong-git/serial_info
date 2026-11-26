@@ -25,6 +25,69 @@ namespace SerialInfo
             get { return InsertedAt.HasValue; }
         }
 
+        public bool IsBluetooth
+        {
+            get
+            {
+                return IsBluetoothDevice(
+                    DeviceId,
+                    FriendlyName,
+                    TopologyRaw,
+                    TopologyDisplay);
+            }
+        }
+
+        public static bool IsBluetoothDevice(
+            string deviceId,
+            string friendlyName,
+            string topologyRaw,
+            string topologyDisplay)
+        {
+            if (!string.IsNullOrEmpty(deviceId))
+            {
+                if (deviceId.StartsWith(@"BTHENUM\", StringComparison.OrdinalIgnoreCase) ||
+                    deviceId.StartsWith(@"BTH\", StringComparison.OrdinalIgnoreCase) ||
+                    deviceId.StartsWith(@"BTHLE\", StringComparison.OrdinalIgnoreCase) ||
+                    deviceId.StartsWith(@"BTHLEDEVICE\", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(topologyRaw))
+            {
+                if (topologyRaw.IndexOf(@"BTHENUM\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    topologyRaw.IndexOf(@"BTH\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    topologyRaw.IndexOf(@"BTHLE\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    topologyRaw.IndexOf(@"BTHLEDEVICE\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    topologyRaw.IndexOf("MS_RFCOMM", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(friendlyName))
+            {
+                if (friendlyName.IndexOf("蓝牙", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    friendlyName.IndexOf("Bluetooth", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(topologyDisplay))
+            {
+                if (topologyDisplay.IndexOf("蓝牙", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    topologyDisplay.IndexOf("Bluetooth", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    topologyDisplay.IndexOf("RFCOMM", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         public string InsertionText
         {
             get

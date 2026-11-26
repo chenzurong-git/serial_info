@@ -1,6 +1,6 @@
 # 串口信息
 
-一个轻量的 Windows 托盘串口查看器。程序启动后常驻系统右下角通知区域，单击托盘图标即可查看当前电脑上的串口设备。当前版本：`v1.1.2`。
+一个轻量的 Windows 托盘串口查看器。程序启动后常驻系统右下角通知区域，单击托盘图标即可查看当前电脑上的串口设备。当前版本：`v1.1.3`。
 
 ![串口信息面板](assets/preview.png)
 
@@ -14,6 +14,7 @@
 - 物理端口路径：显示从设备端口到上游 Hub、再到本机 USB 控制器的连接路径。
 - 自定义别名：给串口设置“机械臂”“温控器”等名称，并可直接搜索别名。
 - 快速搜索：按 COM 号、设备名称或别名过滤。
+- 隐藏蓝牙串口：支持在面板搜索栏右侧或托盘右键菜单一键过滤蓝牙虚拟串口（如“蓝牙链接上的标准串行”），设置自动保存。
 - 一键复制：单击设备卡片复制完整设备信息；也可用方向键选中后按 Enter。
 - 开机自启：右键托盘图标可切换当前用户的开机自动启动。
 - 版本号显示：面板标题、托盘提示和托盘右键菜单中显示当前版本号；exe 文件属性中也包含版本资源。
@@ -95,7 +96,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 ```text
 dist\SerialInfo.exe
-dist\SerialInfo-v1.1.2.exe
+dist\SerialInfo-v1.1.3.exe
 ```
 
 `SerialInfo.exe` 是固定文件名，便于开机启动和单实例运行；带版本号的副本内容相同，方便直接识别版本。
@@ -109,6 +110,7 @@ dist\SerialInfo-v1.1.2.exe
 - 串口是否存在以 Windows SetupAPI 的设备枚举结果为准；注册表 `SERIALCOMM` 只在设备枚举接口不可用时兜底，避免已拔出设备仍显示为可用。- 插入时间由后台轮询跟踪：首次观察建立启动基线，之后检测到的新 COM 号会记录时间并置顶，最新的运行期插入设备用橙色标记。
 - 界面按系统 DPI 缩放，支持高分辨率屏幕。
 - 开机启动只写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。
+- 筛选设置保存在 `%LOCALAPPDATA%\SerialInfo\settings.txt`。
 - 运行异常日志位于 `%LOCALAPPDATA%\SerialInfo\error.log`。
 
 ## 目录

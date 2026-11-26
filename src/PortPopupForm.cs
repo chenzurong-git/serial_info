@@ -17,6 +17,7 @@ namespace SerialInfo
         private readonly UiFonts _fonts;
         private readonly float _scale;
         private readonly SearchBoxPanel _searchBox;
+        private readonly FilterToggleButton _bluetoothFilterButton;
         private readonly RefreshButton _refreshButton;
         private readonly IconButton _closeButton;
         private readonly DoubleBufferedFlowPanel _list;
@@ -24,6 +25,8 @@ namespace SerialInfo
         private readonly ToolTip _toolTip;
 
         private List<SerialPortInfo> _allPorts = new List<SerialPortInfo>();
+        private int _availableCount;
+        private int _hiddenBluetoothCount;
         private int _visibleCount;
         private bool _loading;
         private bool _refreshing;
@@ -73,6 +76,10 @@ namespace SerialInfo
             };
             _searchBox.Input.KeyDown += OnSearchKeyDown;
 
+            _bluetoothFilterButton = new FilterToggleButton(_fonts, _scale);
+            _bluetoothFilterButton.Checked = AppSettings.HideBluetoothPorts;
+            _bluetoothFilterButton.Toggled += OnBluetoothFilterToggled;
+
             _refreshButton = new RefreshButton(_fonts);
             _refreshButton.Click += delegate { RefreshPortsAsync(true); };
 
@@ -106,11 +113,15 @@ namespace SerialInfo
             _toolTip.AutoPopDelay = 15000;
             _toolTip.SetToolTip(_refreshButton, "刷新设备列表 (F5)");
             _toolTip.SetToolTip(_closeButton, "关闭 (Esc)");
+            UpdateFilterToolTip();
 
             Controls.Add(_searchBox);
+            Controls.Add(_bluetoothFilterButton);
             Controls.Add(_refreshButton);
             Controls.Add(_closeButton);
             Controls.Add(_list);
+
+            AppSettings.Changed += OnSettingsChanged;
 
             UpdateWindowRegion();
         }
@@ -347,13 +358,21 @@ namespace SerialInfo
             int margin = Sc(20);
             int searchTop = Sc(88);
             int searchHeight = Sc(38);
+            int filterGap = Sc(8);
+            int filterWidth = Sc(92);
+            int searchWidth = Math.Max(Sc(120), Width - margin * 2 - filterGap - filterWidth);
             int listTop = searchTop + searchHeight + Sc(12);
             int footerHeight = Sc(48);
             int listHeight = Math.Max(Sc(120), Height - footerHeight - Sc(8) - listTop);
 
             _refreshButton.SetBounds(Width - Sc(116), Sc(21), Sc(58), Sc(30));
             _closeButton.SetBounds(Width - Sc(46), Sc(21), Sc(30), Sc(30));
-            _searchBox.SetBounds(margin, searchTop, Width - margin * 2, searchHeight);
+            _searchBox.SetBounds(margin, searchTop, searchWidth, searchHeight);
+            _bluetoothFilterButton.SetBounds(
+                margin + searchWidth + filterGap,
+                searchTop,
+                filterWidth,
+                searchHeight);
             _list.SetBounds(margin, listTop, Width - margin * 2, listHeight);
         }
 
@@ -510,12 +529,42 @@ namespace SerialInfo
 
         private void ApplyFilter()
         {
+            bool hideBluetooth = AppSettings.HideBluetoothPorts;
             string query = (_searchBox.Input.Text ?? string.Empty).Trim();
-            List<SerialPortInfo> filtered = new List<SerialPortInfo>();
+            List<SerialPortInfo> available = new List<SerialPortInfo>();
+            int hiddenBluetooth = 0;
 
             for (int i = 0; i < _allPorts.Count; i++)
             {
                 SerialPortInfo info = _allPorts[i];
+                info.IsLatestInsertion = false;
+                if (hideBluetooth && info.IsBluetooth)
+                {
+                    hiddenBluetooth++;
+                    continue;
+                }
+                available.Add(info);
+            }
+
+            long latestOrder = 0;
+            int latestIndex = -1;
+            for (int i = 0; i < available.Count; i++)
+            {
+                if (available[i].InsertionOrder > latestOrder)
+                {
+                    latestOrder = available[i].InsertionOrder;
+                    latestIndex = i;
+                }
+            }
+            if (latestIndex >= 0)
+            {
+                available[latestIndex].IsLatestInsertion = true;
+            }
+
+            List<SerialPortInfo> filtered = new List<SerialPortInfo>();
+            for (int i = 0; i < available.Count; i++)
+            {
+                SerialPortInfo info = available[i];
                 string alias = AliasStore.GetAlias(info);
                 string searchText = (info.SearchText ?? string.Empty) + " " + (alias ?? string.Empty);
                 if (query.Length == 0 ||
@@ -525,9 +574,79 @@ namespace SerialInfo
                 }
             }
 
+            _availableCount = available.Count;
+            _hiddenBluetoothCount = hiddenBluetooth;
             _visibleCount = filtered.Count;
             BuildList(filtered);
             Invalidate();
+        }
+
+        private void OnBluetoothFilterToggled(object sender, EventArgs e)
+        {
+            bool hide = _bluetoothFilterButton.Checked;
+            if (AppSettings.HideBluetoothPorts != hide)
+            {
+                AppSettings.HideBluetoothPorts = hide;
+            }
+            else
+            {
+                UpdateFilterToolTip();
+                if (!_loading)
+                {
+                    ApplyFilter();
+                }
+            }
+            ShowToast(hide ? "已隐藏蓝牙串口" : "已显示蓝牙串口");
+        }
+
+        private void OnSettingsChanged(object sender, EventArgs e)
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            if (InvokeRequired)
+            {
+                try
+                {
+                    BeginInvoke(new MethodInvoker(SyncSettingsState));
+                }
+                catch
+                {
+                }
+                return;
+            }
+
+            SyncSettingsState();
+        }
+
+        private void SyncSettingsState()
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            bool hide = AppSettings.HideBluetoothPorts;
+            if (_bluetoothFilterButton.Checked != hide)
+            {
+                _bluetoothFilterButton.Checked = hide;
+            }
+            UpdateFilterToolTip();
+            if (!_loading)
+            {
+                ApplyFilter();
+            }
+        }
+
+        private void UpdateFilterToolTip()
+        {
+            _toolTip.SetToolTip(
+                _bluetoothFilterButton,
+                _bluetoothFilterButton.Checked
+                    ? "当前已隐藏蓝牙虚拟串口，点击重新显示"
+                    : "点击隐藏蓝牙虚拟串口（如蓝牙链接上的标准串行）");
         }
 
         private void BuildList()
@@ -562,6 +681,14 @@ namespace SerialInfo
                 if (_allPorts.Count == 0)
                 {
                     AddEmptyState("未检测到串口设备", "连接设备后点击右上角刷新按钮");
+                    return;
+                }
+
+                if (_availableCount == 0 && _hiddenBluetoothCount > 0)
+                {
+                    AddEmptyState(
+                        "未检测到其他串口设备",
+                        "已隐藏 " + _hiddenBluetoothCount + " 个蓝牙串口，点击“隐藏蓝牙”可显示");
                     return;
                 }
 
@@ -874,14 +1001,22 @@ namespace SerialInfo
             {
                 return "当前没有可用串口";
             }
+            if (_availableCount == 0 && _hiddenBluetoothCount > 0)
+            {
+                return "已隐藏 " + _hiddenBluetoothCount + " 个蓝牙串口";
+            }
+
+            string hiddenSuffix = _hiddenBluetoothCount > 0
+                ? " · 隐藏 " + _hiddenBluetoothCount + " 个蓝牙"
+                : string.Empty;
 
             string query = (_searchBox.Input.Text ?? string.Empty).Trim();
             if (query.Length > 0)
             {
-                return "显示 " + _visibleCount + " / " + _allPorts.Count + " 个串口";
+                return "显示 " + _visibleCount + " / " + _availableCount + " 个串口" + hiddenSuffix;
             }
 
-            return "已连接 " + _allPorts.Count + " 个串口";
+            return "已连接 " + _availableCount + " 个串口" + hiddenSuffix;
         }
 
         private Color GetIndicatorColor()
@@ -894,7 +1029,7 @@ namespace SerialInfo
             {
                 return UiTheme.Accent;
             }
-            return _allPorts.Count > 0 ? UiTheme.Success : UiTheme.TextMuted;
+            return _availableCount > 0 ? UiTheme.Success : UiTheme.TextMuted;
         }
 
         private void UpdateWindowRegion()
@@ -921,6 +1056,7 @@ namespace SerialInfo
         {
             if (disposing)
             {
+                AppSettings.Changed -= OnSettingsChanged;
                 _toastTimer.Dispose();
                 _toolTip.Dispose();
                 if (_activeCardMenu != null)

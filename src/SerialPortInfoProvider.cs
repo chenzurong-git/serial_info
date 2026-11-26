@@ -24,10 +24,37 @@ namespace SerialInfo
 
         public static string[] ObservePortNames()
         {
+            int visibleCount;
+            return ObservePortNames(false, out visibleCount);
+        }
+
+        public static string[] ObservePortNames(bool excludeBluetoothFromCount, out int visibleCount)
+        {
             lock (QueryLock)
             {
-                string[] names = GetPortNames();
+                HashSet<string> bluetoothPorts = excludeBluetoothFromCount
+                    ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    : null;
+                string[] names = GetPortNames(bluetoothPorts);
                 PortInsertionTracker.Observe(names, null);
+
+                if (excludeBluetoothFromCount && bluetoothPorts != null && bluetoothPorts.Count > 0)
+                {
+                    int count = 0;
+                    for (int i = 0; i < names.Length; i++)
+                    {
+                        if (!bluetoothPorts.Contains(names[i]))
+                        {
+                            count++;
+                        }
+                    }
+                    visibleCount = count;
+                }
+                else
+                {
+                    visibleCount = names.Length;
+                }
+
                 return names;
             }
         }
@@ -70,16 +97,25 @@ namespace SerialInfo
 
         public static string[] GetPortNames()
         {
+            return GetPortNames(null);
+        }
+
+        private static string[] GetPortNames(HashSet<string> bluetoothPorts)
+        {
             HashSet<string> ports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool setupApiAvailable = false;
 
             try
             {
-                setupApiAvailable = TryReadPresentPortNames(ports);
+                setupApiAvailable = TryReadPresentPortNames(ports, bluetoothPorts);
             }
             catch
             {
                 ports.Clear();
+                if (bluetoothPorts != null)
+                {
+                    bluetoothPorts.Clear();
+                }
             }
 
             if (!setupApiAvailable)
@@ -134,7 +170,9 @@ namespace SerialInfo
             return result;
         }
 
-        private static bool TryReadPresentPortNames(HashSet<string> ports)
+        private static bool TryReadPresentPortNames(
+            HashSet<string> ports,
+            HashSet<string> bluetoothPorts)
         {
             IntPtr deviceInfoSet = NativeMethods.SetupDiGetClassDevs(
                 ref PortsClassGuid,
@@ -177,6 +215,20 @@ namespace SerialInfo
                     if (Regex.IsMatch(normalizedPort, @"^COM\d+$", RegexOptions.IgnoreCase))
                     {
                         ports.Add(normalizedPort);
+                        if (bluetoothPorts != null)
+                        {
+                            string deviceId = ReadDeviceInstanceId(deviceInfoSet, ref deviceInfoData);
+                            string friendlyName = SerialPortInfo.IsBluetoothDevice(deviceId, null, null, null)
+                                ? null
+                                : ReadStringProperty(
+                                    deviceInfoSet,
+                                    ref deviceInfoData,
+                                    NativeMethods.SPDRP_FRIENDLYNAME);
+                            if (SerialPortInfo.IsBluetoothDevice(deviceId, friendlyName, null, null))
+                            {
+                                bluetoothPorts.Add(normalizedPort);
+                            }
+                        }
                     }
                 }
 

@@ -11,6 +11,7 @@ namespace SerialInfo
         private readonly Control _dispatcher;
         private readonly NotifyIcon _notifyIcon;
         private readonly ContextMenuStrip _menu;
+        private ToolStripMenuItem _hideBluetoothItem;
         private ToolStripMenuItem _startupItem;
         private readonly System.Windows.Forms.Timer _refreshTimer;
         private readonly Icon _trayIcon;
@@ -19,6 +20,7 @@ namespace SerialInfo
 
         private PortPopupForm _popup;
         private string _portSignature;
+        private int _lastVisibleCount = -1;
         private bool _disposed;
 
         public TrayApplicationContext(EventWaitHandle showEvent)
@@ -50,6 +52,8 @@ namespace SerialInfo
                 Timeout.Infinite,
                 false);
 
+            AppSettings.Changed += OnSettingsChanged;
+
             RefreshTrayState(true);
         }
 
@@ -70,13 +74,16 @@ namespace SerialInfo
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Font = _menuFont;
             menu.ShowImageMargin = false;
-            menu.ShowCheckMargin = false;
+            menu.ShowCheckMargin = true;
 
             ToolStripMenuItem openItem = new ToolStripMenuItem("打开串口面板");
             openItem.Click += delegate { ShowPopup(); };
 
             ToolStripMenuItem refreshItem = new ToolStripMenuItem("刷新设备列表");
             refreshItem.Click += delegate { RefreshAndShow(); };
+
+            _hideBluetoothItem = new ToolStripMenuItem("隐藏蓝牙串口");
+            _hideBluetoothItem.Click += delegate { ToggleHideBluetooth(); };
 
             _startupItem = new ToolStripMenuItem("开机自动启动");
             _startupItem.Click += delegate { ToggleStartup(); };
@@ -91,12 +98,14 @@ namespace SerialInfo
             menu.Items.Add(openItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(refreshItem);
+            menu.Items.Add(_hideBluetoothItem);
             menu.Items.Add(_startupItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(versionItem);
             menu.Items.Add(exitItem);
             menu.Opening += delegate
             {
+                _hideBluetoothItem.Checked = AppSettings.HideBluetoothPorts;
                 _startupItem.Checked = StartupManager.IsEnabled();
             };
             return menu;
@@ -149,17 +158,21 @@ namespace SerialInfo
 
         private void RefreshTrayState(bool forcePopupRefresh)
         {
-            string[] ports = SerialPortInfoProvider.ObservePortNames();
+            int visibleCount;
+            string[] ports = SerialPortInfoProvider.ObservePortNames(
+                AppSettings.HideBluetoothPorts,
+                out visibleCount);
             string signature = string.Join("|", ports);
             bool changed = !string.Equals(
                 signature,
                 _portSignature,
                 StringComparison.Ordinal);
 
-            if (changed)
+            if (changed || visibleCount != _lastVisibleCount)
             {
                 _portSignature = signature;
-                UpdateTrayToolTip(ports.Length);
+                _lastVisibleCount = visibleCount;
+                UpdateTrayToolTip(visibleCount);
             }
 
             if ((changed || forcePopupRefresh) &&
@@ -168,6 +181,39 @@ namespace SerialInfo
                 _popup.Visible)
             {
                 _popup.RefreshPortsAsync(false);
+            }
+        }
+
+        private void ToggleHideBluetooth()
+        {
+            bool hide = !AppSettings.HideBluetoothPorts;
+            AppSettings.HideBluetoothPorts = hide;
+            _hideBluetoothItem.Checked = hide;
+        }
+
+        private void OnSettingsChanged(object sender, EventArgs e)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_dispatcher.IsHandleCreated)
+                {
+                    _dispatcher.BeginInvoke(new MethodInvoker(delegate
+                    {
+                        if (!_disposed)
+                        {
+                            RefreshTrayState(false);
+                        }
+                    }));
+                }
+            }
+            catch (Exception exception)
+            {
+                ErrorReporter.Write("Refresh tray after settings change", exception);
             }
         }
 
@@ -243,6 +289,7 @@ namespace SerialInfo
             if (disposing && !_disposed)
             {
                 _disposed = true;
+                AppSettings.Changed -= OnSettingsChanged;
                 if (_showWait != null)
                 {
                     _showWait.Unregister(null);
